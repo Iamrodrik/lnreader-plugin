@@ -596,3 +596,4 @@ class WTRLAB implements Plugin.PluginBase {
 
     const baggage = loadedCheerio('meta[name="baggage"]').attr('content');
     const trace = loadedCheerio('meta[name="sentry-trace"
+                                }
