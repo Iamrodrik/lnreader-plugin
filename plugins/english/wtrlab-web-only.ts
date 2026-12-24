@@ -11,6 +11,7 @@ import {
   isPluginError,
 } from '@libs/pluginError';
 
+//
 // wtr-lab rate-limits by IP, so every request counts. Keep chapter loads
 // spaced out and cheap, and stop sending requests once the site says no.
 const CHAPTER_FETCH_GAP_MS = 1000;
