@@ -10,7 +10,7 @@ import {
   httpError,
   isPluginError,
 } from '@libs/pluginError';
-//thanks 
+
 // wtr-lab rate-limits by IP, so every request counts. Keep chapter loads
 // spaced out and cheap, and stop sending requests once the site says no.
 const CHAPTER_FETCH_GAP_MS = 1000;
@@ -81,53 +81,25 @@ function retryAfterMs(header: string | null): number {
 }
 
 class WTRLAB implements Plugin.PluginBase {
-  id = 'WTRLAB';
-  name = 'WTR-LAB';
+  id = 'WTRLAB_WEB_ONLY';
+  name = 'WTR-LAB Web Only';
   site = 'https://wtr-lab.com/';
-  version = '1.2.7';
+  version = '1.0.0';
   icon = 'src/en/wtrlab/icon.png';
   sourceLang = 'en/';
   baggage = '';
   trace = '';
 
   pluginSettings = {
-    signInUrl: {
-      value: '',
-      label:
-        'Sign-in link — request "Continue with Email" on wtr-lab, then paste the full link from that email here (the plugin reads the token out of it and redeems it). Clear this field once AI chapters load; links are single-use and short-lived.',
-      type: 'Text',
-    },
     sessionCookie: {
       value: '',
       label:
-        'Session cookie (fallback) — usually leave EMPTY. Android replaces this header with its own stored cookies whenever it has any, so the sign-in link above is the reliable route.',
+        'Session cookie (optional) — usually leave EMPTY. Only use if wtr-lab requires an existing session.',
       type: 'Text',
-    },
-    preferredMode: {
-      value: 'ai',
-      label: 'Preferred translation',
-      type: 'Select',
-      options: [
-        { label: 'AI', value: 'ai' },
-        { label: 'Web+', value: 'webplus' },
-        { label: 'Web', value: 'web' },
-        { label: 'Custom — set the id below', value: 'custom' },
-      ],
-    },
-    customMode: {
-      value: '',
-      label:
-        'Custom translation id — only used when "Custom" is selected above. This is the value wtr-lab sends as "translate" in its /api/reader/get request.',
-      type: 'Text',
-    },
-    fallbackToWeb: {
-      value: true,
-      label: 'Fall back to Web when the preferred translation is unavailable',
-      type: 'Switch',
     },
     showModeNotice: {
       value: true,
-      label: 'Show which translation was used at the top of each chapter',
+      label: 'Show that Web translation was used at the top of each chapter',
       type: 'Switch',
     },
   };
@@ -298,66 +270,6 @@ class WTRLAB implements Plugin.PluginBase {
     }
   }
 
-  /** Only attempt the sign-in link once per app run: the links are single-use. */
-  signInAttempted = false;
-
-  /**
-   * Visits the user's emailed sign-in link once. Any Set-Cookie it returns is
-   * stored by Android's shared cookie jar, which every later request uses
-   * automatically — unlike a Cookie header, which the jar overrides.
-   *
-   * @returns a short status line to show the user, or null if nothing was tried.
-   */
-  async ensureSignedIn(): Promise<string | null> {
-    const raw = (storage.get<string>('signInUrl') || '').trim();
-    if (!raw || this.signInAttempted) return null;
-    this.signInAttempted = true;
-
-    // A full URL must be wtr-lab's own; a bare token is accepted too.
-    if (
-      /^[a-z]+:\/\//i.test(raw) &&
-      !/^https:\/\/([a-z0-9-]+\.)*wtr-lab\.com\//i.test(raw)
-    ) {
-      return 'Sign-in link ignored — it is not an https wtr-lab.com address.';
-    }
-
-    // The emailed link points at a PAGE whose JavaScript redeems the token.
-    // Nothing runs that script here, so pull the token out and call the
-    // redeem endpoint directly.
-    let token = '';
-    const fromQuery = raw.match(/[?&]token=([^&\s]+)/);
-    if (fromQuery) {
-      token = decodeURIComponent(fromQuery[1]);
-    } else if (/^[A-Za-z0-9_.-]{16,}$/.test(raw)) {
-      token = raw;
-    }
-
-    if (!token) {
-      return 'Sign-in link ignored — no token found. Paste the whole link from the email (it contains "token=").';
-    }
-
-    const verifyUrl = `${this.site}api/auth/magic-link/verify?token=${encodeURIComponent(
-      token,
-    )}&callbackURL=/`;
-
-    try {
-      this.assertNotCoolingDown();
-      const res = await fetchApi(verifyUrl, {
-        headers: {
-          'Accept': 'application/json,text/html,*/*',
-          'Referer': this.site,
-        },
-      });
-      this.assertNotChallenged(res);
-      const landedOn = (res.url || '').replace(this.site, '/') || 'unknown';
-      return `Sign-in: redeem token HTTP ${res.status}, ended at ${landedOn}`;
-    } catch (e) {
-      // A block applies to the chapter request too, so do not hide it in a note.
-      if (this.isBlockError(e)) throw e;
-      return `Sign-in failed: ${String(e)}`;
-    }
-  }
-
   /**
    * Asks wtr-lab who it thinks we are. This is the ground truth for whether a
    * session actually survived into the plugin's requests.
@@ -427,24 +339,9 @@ class WTRLAB implements Plugin.PluginBase {
     }
   }
 
-  /** Translation modes to try, in order, based on plugin settings. */
+  /** This build is deliberately locked to Web translation only. */
   get translationModes(): string[] {
-    const preferred = (storage.get<string>('preferredMode') || 'ai').trim();
-    const custom = (storage.get<string>('customMode') || '').trim();
-    const fallback = storage.get<boolean>('fallbackToWeb');
-
-    const modes: string[] = [];
-    if (preferred === 'custom') {
-      if (custom) modes.push(custom);
-    } else if (preferred) {
-      modes.push(preferred);
-    }
-
-    // `false` means the user turned it off; `undefined` means never set, so default to on.
-    if (fallback !== false && !modes.includes('web')) modes.push('web');
-    if (modes.length === 0) modes.push('web');
-
-    return modes;
+    return ['web'];
   }
 
   get headers(): Record<string, string> {
@@ -595,5 +492,124 @@ class WTRLAB implements Plugin.PluginBase {
     const loadedCheerio = parseHTML(body);
 
     const baggage = loadedCheerio('meta[name="baggage"]').attr('content');
-    const trace = loadedCheerio('meta[name="sentry-trace"
-                                }
+    const trace = loadedCheerio('meta[name="sentry-trace"]').attr('content');
+
+    if (baggage && trace) {
+      this.baggage = baggage;
+      this.trace = trace;
+    } else if (!this.baggage || !this.trace) {
+      await this.fetchTokens();
+    }
+
+    const nextDataElement = loadedCheerio('#__NEXT_DATA__');
+    const nextDataText = nextDataElement.html();
+
+    let rawId: number | null = null;
+    let slug: string | null = null;
+    let chapterCount = 0;
+
+    const novel: Plugin.SourceNovel = {
+      path: novelPath,
+      name: resolveTokens(loadedCheerio('h1.text-uppercase').text()),
+      summary: resolveTokens(loadedCheerio('.lead').text().trim()),
+    };
+
+    if (nextDataText) {
+      try {
+        const jsonData = JSON.parse(nextDataText);
+        const serieData = jsonData?.props?.pageProps?.serie?.serie_data;
+
+        // console.log('Parsed novel JSON data:', serieData);
+
+        if (serieData) {
+          novel.name = resolveTokens(serieData.data?.title || '');
+          novel.cover = serieData.data?.image || '';
+          novel.summary = resolveTokens(serieData.data?.description || '');
+          novel.author = resolveTokens(serieData.data?.author || '');
+          rawId = serieData.raw_id || null;
+          slug = serieData.slug || null;
+
+          switch (serieData.status) {
+            case 0:
+              novel.status = 'Ongoing';
+              break;
+            case 1:
+              novel.status = 'Completed';
+              break;
+            default:
+              novel.status = 'Unknown';
+          }
+        }
+      } catch (error) {
+        console.error('Failed to parse __NEXT_DATA__:', error);
+      }
+    }
+
+    if (!novel.name) {
+      novel.name = resolveTokens(
+        loadedCheerio('h1.text-uppercase').text() ||
+          loadedCheerio('h1.long-title').text() ||
+          loadedCheerio('.title-wrap h1').text().trim(),
+      );
+    }
+
+    if (!novel.cover) {
+      novel.cover =
+        loadedCheerio('.image-wrap img').attr('src') ||
+        loadedCheerio('.img-wrap > img').attr('src');
+    }
+
+    if (!novel.summary) {
+      novel.summary = resolveTokens(
+        loadedCheerio('.description').text().trim() ||
+          loadedCheerio('.desc-wrap .description').text().trim() ||
+          loadedCheerio('.lead').text().trim(),
+      );
+    }
+
+    // Genres and tags live in __NEXT_DATA__ as numeric ids, not in the page
+    // markup. Tag names are served already resolved in pageProps.tags; genre
+    // names appear only as the text of their chip links.
+    const labels: string[] = [];
+
+    if (nextDataText) {
+      try {
+        const tagData = JSON.parse(nextDataText);
+        const pageProps = tagData?.props?.pageProps;
+        const ids: number[] = pageProps?.serie?.serie_data?.genres || [];
+
+        const genreNames = new Map<number, string>();
+        loadedCheerio('a[href*="novel-list?genre="]').each((i, el) => {
+          const href = loadedCheerio(el).attr('href') || '';
+          const matched = href.match(/genre=(\d+)/);
+          const name = loadedCheerio(el).text().trim();
+          if (matched && name) genreNames.set(parseInt(matched[1], 10), name);
+        });
+
+        for (const id of ids) {
+          const name = genreNames.get(id);
+          if (name) {
+            labels.push(name.charAt(0).toUpperCase() + name.slice(1));
+          }
+        }
+
+        if (Array.isArray(pageProps?.tags)) {
+          for (const tag of pageProps.tags) {
+            const title = tag?.title && resolveTokens(String(tag.title).trim());
+            if (title) labels.push(title);
+          }
+        }
+      } catch (error) {
+        console.error('Failed to read genres/tags from __NEXT_DATA__:', error);
+      }
+    }
+
+    if (labels.length > 0) {
+      novel.genres = labels
+        .filter((label, index) => labels.indexOf(label) === index)
+        .join(', ');
+    }
+
+    if (!novel.author) {
+      novel.author =
+        loa
